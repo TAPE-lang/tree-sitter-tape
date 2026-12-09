@@ -182,6 +182,10 @@ module.exports = grammar({
         seq(optional('pub'), $.struct_constant_declaration),
         seq(optional('pub'), $.method_declaration, optional(',')),
         seq(optional('pub'), $.coroutine_method_declaration, optional(',')),
+        // Permissive: the compiler currently only allows `native fn` inside
+        // `native struct`, but accepting it here keeps declarations such as
+        // `std/io.tape` parseable while the compiler catches the semantic error.
+        seq(optional('pub'), $.native_method_declaration, optional(',')),
       ),
 
     _final_struct_field: ($) => seq(optional('pub'), $.field_declaration),

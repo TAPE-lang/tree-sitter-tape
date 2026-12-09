@@ -5521,6 +5521,10 @@
           "named": true
         },
         {
+          "type": "native_method_declaration",
+          "named": true
+        },
+        {
           "type": "struct_constant_declaration",
           "named": true
         }
