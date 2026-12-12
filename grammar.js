@@ -32,6 +32,11 @@ function commaSep1T(rule) {
   return seq(commaSep1(rule), optional(','));
 }
 
+// One or more, separated by `+` (used for trait bounds).
+function plusSep1(rule) {
+  return seq(rule, repeat(seq('+', rule)));
+}
+
 module.exports = grammar({
   name: 'tape',
 
@@ -68,6 +73,7 @@ module.exports = grammar({
         $.type_declaration,
         $.struct_declaration,
         $.enum_declaration,
+        $.trait_declaration,
         $.error_declaration,
         $.use_declaration,
         // Native declarations are top-level in TAPE. Tree-sitter applies them
@@ -115,6 +121,7 @@ module.exports = grammar({
       seq(
         'fn',
         field('name', $.identifier),
+        optional(field('type_parameters', $.type_parameters)),
         field('parameters', $.parameters),
         '->',
         field('return_type', $._type),
@@ -126,6 +133,7 @@ module.exports = grammar({
         'native',
         'fn',
         field('name', $.identifier),
+        optional(field('type_parameters', $.type_parameters)),
         field('parameters', $.parameters),
         '->',
         field('return_type', $._type),
@@ -136,6 +144,7 @@ module.exports = grammar({
       seq(
         'co',
         field('name', $.identifier),
+        optional(field('type_parameters', $.type_parameters)),
         field('parameters', $.parameters),
         '->',
         field('return_type', $.coroutine_return_type),
@@ -146,8 +155,64 @@ module.exports = grammar({
       seq(
         'type',
         field('name', alias($.identifier, $.type_identifier)),
+        optional(field('type_parameters', $.type_parameters)),
         '=',
         field('type', $._type),
+        ';',
+      ),
+
+    // ---------------------------------------------------------------
+    // Generic parameters
+    // ---------------------------------------------------------------
+    type_parameters: ($) => seq('[', commaSep1($.type_parameter), ']'),
+
+    type_parameter: ($) =>
+      seq(
+        field('name', $.identifier),
+        optional(seq(':', field('bound', plusSep1($._type)))),
+      ),
+
+    // ---------------------------------------------------------------
+    // Traits
+    // ---------------------------------------------------------------
+    trait_declaration: ($) =>
+      seq(
+        'trait',
+        field('name', alias($.identifier, $.type_identifier)),
+        optional(field('type_parameters', $.type_parameters)),
+        field('body', $.trait_body),
+      ),
+
+    trait_body: ($) =>
+      seq(
+        '{',
+        repeat(
+          choice($.trait_function_declaration, $.trait_coroutine_declaration),
+        ),
+        '}',
+      ),
+
+    // Trait requirements are public by definition; `pub` is accepted but
+    // optional. Trait methods do not declare type parameters of their own.
+    trait_function_declaration: ($) =>
+      seq(
+        optional('pub'),
+        'fn',
+        field('name', $.identifier),
+        field('parameters', alias($.method_parameters, $.parameters)),
+        '->',
+        field('return_type', $._type),
+        ';',
+      ),
+
+    trait_coroutine_declaration: ($) =>
+      seq(
+        optional('pub'),
+        'co',
+        field('name', $.identifier),
+        field('parameters', alias($.method_parameters, $.parameters)),
+        '->',
+        field('return_type', $.coroutine_return_type),
         ';',
       ),
 
@@ -158,6 +223,7 @@ module.exports = grammar({
       seq(
         'struct',
         field('name', alias($.identifier, $.type_identifier)),
+        optional(field('type_parameters', $.type_parameters)),
         field('body', $.struct_body),
       ),
 
@@ -166,6 +232,7 @@ module.exports = grammar({
         'native',
         'struct',
         field('name', alias($.identifier, $.type_identifier)),
+        optional(field('type_parameters', $.type_parameters)),
         field('body', $.native_struct_body),
       ),
 
@@ -220,6 +287,7 @@ module.exports = grammar({
       seq(
         'fn',
         field('name', $.identifier),
+        optional(field('type_parameters', $.type_parameters)),
         field('parameters', alias($.method_parameters, $.parameters)),
         '->',
         field('return_type', $._type),
@@ -231,6 +299,7 @@ module.exports = grammar({
         'native',
         'fn',
         field('name', $.identifier),
+        optional(field('type_parameters', $.type_parameters)),
         field('parameters', alias($.method_parameters, $.parameters)),
         '->',
         field('return_type', $._type),
@@ -241,6 +310,7 @@ module.exports = grammar({
       seq(
         'co',
         field('name', $.identifier),
+        optional(field('type_parameters', $.type_parameters)),
         field('parameters', alias($.method_parameters, $.parameters)),
         '->',
         field('return_type', $.coroutine_return_type),
@@ -254,6 +324,7 @@ module.exports = grammar({
       seq(
         'enum',
         field('name', alias($.identifier, $.type_identifier)),
+        optional(field('type_parameters', $.type_parameters)),
         field('body', $.variant_list),
       ),
 
@@ -307,27 +378,42 @@ module.exports = grammar({
     // ---------------------------------------------------------------
     // Types
     // ---------------------------------------------------------------
+    // `??T` is not supported. An optional may contain an inferred error union
+    // (`?!T`) or an error union (`?E!T`), but not another optional. Error
+    // unions are right-associative, so `E!F!T` is accepted.
     _type: ($) =>
       choice(
-        $._type_atom,
         $.optional_type,
         $.error_union_type,
-      ),
-
-    // `??T` is not supported by the compiler, so an optional cannot directly
-    // contain another optional. Error unions may still appear inside one.
-    _type_no_optional: ($) =>
-      choice(
         $._type_atom,
-        $.error_union_type,
       ),
 
+    _non_optional_type: ($) =>
+      choice(
+        $.error_union_type,
+        $._type_atom,
+      ),
+
+    optional_type: ($) =>
+      prec.right(seq('?', field('inner', $._non_optional_type))),
+
+    error_union_type: ($) =>
+      prec.right(
+        1,
+        choice(
+          seq('!', field('value', $._type)),
+          seq(field('error', $._type_atom), '!', field('value', $._type)),
+        ),
+      ),
+
+    // `Array`, `Table`, type aliases, and other generic types use the ordinary
+    // identifier form. `Array` and `Table` are prelude declarations, not type
+    // keywords. `Self` is an ordinary identifier here, resolved inside a trait.
     _type_atom: ($) =>
       choice(
         $.builtin_type,
+        $.generic_type,
         alias($.identifier, $.type_identifier),
-        $.array_type,
-        $.table_type,
         $.range_type,
         $.anonymous_struct_type,
         $.tuple_type,
@@ -335,8 +421,6 @@ module.exports = grammar({
         $.coroutine_type,
       ),
 
-    // Array, Table, and Range are only valid with type arguments, so they are
-    // not part of `builtin_type`.
     builtin_type: (_) =>
       choice(
         'Nil',
@@ -347,23 +431,18 @@ module.exports = grammar({
         'Never',
       ),
 
-    array_type: ($) =>
-      seq(
-        'Array',
-        '[',
-        field('element', $._type),
-        ']',
+    // Higher precedence than a bare type identifier so `Foo[Bar]` is always a
+    // generic type rather than an identifier followed by a stray `[`.
+    generic_type: ($) =>
+      prec(
+        1,
+        seq(
+          field('name', alias($.identifier, $.type_identifier)),
+          field('arguments', $.type_arguments),
+        ),
       ),
 
-    table_type: ($) =>
-      seq(
-        'Table',
-        '[',
-        field('key', $._type),
-        ',',
-        field('value', $._type),
-        ']',
-      ),
+    type_arguments: ($) => seq('[', commaSep1($._type), ']'),
 
     range_type: ($) =>
       seq(
@@ -385,56 +464,13 @@ module.exports = grammar({
         field('name', alias($.identifier, $.field_identifier)),
         ':',
         field('type', $._type),
-        optional(seq('=', field('default', $._expression))),
-      ),
-
-    optional_type: ($) =>
-      prec.right(seq('?', field('inner', $._type_no_optional))),
-
-    // A function or coroutine type consumes its return type recursively, so it
-    // cannot be the left side of a postfix `!`; excluding those atoms avoids an
-    // ambiguity with the return type's own error union. A coroutine type is
-    // closed by `]`, so adding it back is unambiguous.
-    _error_union_base: ($) =>
-      choice(
-        $.builtin_type,
-        alias($.identifier, $.type_identifier),
-        $.array_type,
-        $.table_type,
-        $.range_type,
-        $.anonymous_struct_type,
-        $.tuple_type,
-        $.coroutine_type,
-      ),
-
-    // `!T` (inferred error set) or `E!T`; the right side may be any type, so
-    // chains such as `E!F!T` are right-associative.
-    error_union_type: ($) =>
-      prec.right(
-        choice(
-          seq('!', field('value', $._type)),
-          seq(field('error', $._error_union_base), '!', field('value', $._type)),
-        ),
-      ),
-
-    // Declaration return shape: `(yield, resume_with, return)`; unlike the
-    // coroutine *type*, declarations do not repeat `co` and square brackets.
-    coroutine_return_type: ($) =>
-      seq(
-        '(',
-        field('yield', $._type),
-        ',',
-        field('resume_with', $._type),
-        ',',
-        field('return', $._type),
-        ')',
       ),
 
     tuple_type: ($) => seq('(', optional($._type_list), ')'),
 
     function_type: ($) =>
       seq(
-        'fn',
+        'Fn',
         '(',
         optional($._type_list),
         ')',
@@ -460,6 +496,19 @@ module.exports = grammar({
       ),
 
     _type_list: ($) => commaSep1($._type),
+
+    // Declaration return shape: `(yield, resume_with, return)`; unlike the
+    // coroutine *type*, declarations do not repeat `co` and square brackets.
+    coroutine_return_type: ($) =>
+      seq(
+        '(',
+        field('yield', $._type),
+        ',',
+        field('resume_with', $._type),
+        ',',
+        field('return', $._type),
+        ')',
+      ),
 
     // ---------------------------------------------------------------
     // Statements
@@ -505,6 +554,17 @@ module.exports = grammar({
     // Optional-unwrapping capture: `if (maybe) bind(x) { ... }`
     capture: ($) => seq('bind', '(', field('name', $.identifier), ')'),
 
+    // `for` captures the iterable's value(s): one for ranges/arrays/strings,
+    // two for tables (`bind (key, value)`).
+    for_capture: ($) =>
+      seq(
+        'bind',
+        '(',
+        field('key', $.identifier),
+        optional(seq(',', field('value', $.identifier))),
+        ')',
+      ),
+
     while_statement: ($) =>
       prec.right(
         seq(
@@ -522,11 +582,9 @@ module.exports = grammar({
         seq(
           'for',
           '(',
-          'var',
-          field('name', $.identifier),
-          'in',
           field('iterable', $._expression),
           ')',
+          field('capture', $.for_capture),
           field('body', $._statement),
         ),
       ),
@@ -554,12 +612,14 @@ module.exports = grammar({
       choice(
         $.assignment_expression,
         $.range_expression,
+        $.catch_expression,
         $.binary_expression,
         $.unary_expression,
         $.resume_expression,
         $.yield_expression,
         $.call_expression,
         $.index_expression,
+        $.generic_expression,
         $.field_expression,
         $.unwrap_expression,
         $._primary,
@@ -588,9 +648,26 @@ module.exports = grammar({
         ),
       ),
 
+    // `value catch fallback` or `value catch bind (error) { ... }`.
+    catch_expression: ($) =>
+      prec.left(
+        PREC.or,
+        seq(
+          field('value', $._expression),
+          'catch',
+          choice(
+            seq(
+              field('capture', $.capture),
+              field('handler', $.block),
+            ),
+            field('fallback', $._expression),
+          ),
+        ),
+      ),
+
     binary_expression: ($) => {
       const table = [
-        [PREC.or, choice('or', 'orelse', 'catch')],
+        [PREC.or, choice('or', 'orelse')],
         [PREC.and, 'and'],
         [PREC.bit_or, '|'],
         [PREC.bit_xor, '^'],
@@ -661,6 +738,18 @@ module.exports = grammar({
         ),
       ),
 
+    // Explicit generic arguments: `id.[String]`, `Box.[Int].create(...)`.
+    generic_expression: ($) =>
+      prec.left(
+        PREC.postfix,
+        seq(
+          field('value', $._expression),
+          field('arguments', $.generic_arguments),
+        ),
+      ),
+
+    generic_arguments: ($) => seq('.', $.type_arguments),
+
     field_expression: ($) =>
       prec.left(
         PREC.postfix,
@@ -680,6 +769,7 @@ module.exports = grammar({
         $.identifier,
         $.number,
         $.string,
+        $.multiline_string,
         $.boolean,
         $.nil,
         $.parenthesized_expression,
@@ -728,7 +818,12 @@ module.exports = grammar({
     struct_expression: ($) =>
       seq(
         'new',
-        optional(field('name', alias($.identifier, $.type_identifier))),
+        optional(
+          seq(
+            field('name', alias($.identifier, $.type_identifier)),
+            optional(field('type_arguments', $.type_arguments)),
+          ),
+        ),
         '{',
         optional(commaSep1($.struct_init)),
         '}',
@@ -763,7 +858,7 @@ module.exports = grammar({
           optional($.capture),
           field('body', $._statement),
         ),
-        seq('default', '=>', field('body', $._statement)),
+        seq('else', '=>', field('body', $._statement)),
       ),
 
     function_expression: ($) =>
@@ -808,9 +903,35 @@ module.exports = grammar({
     binary_integer: (_) => token(/0b[01]+/),
     hex_integer: (_) => token(/0x[0-9a-fA-F]+/),
 
-    // No escape sequences are decoded. Strings may span lines.
+    // Escape sequences are decoded by the compiler. Single-line strings must
+    // close on the same line; multiline strings are handled separately below.
     string: (_) =>
-      token(choice(seq('"', /[^"]*/, '"'), seq("'", /[^']*/, "'"))),
+      token(
+        seq(
+          '"',
+          repeat(
+            choice(
+              seq('\\', choice('n', 'r', 't', '\\', '"')),
+              seq('\\x', /[0-9a-fA-F]/, /[0-9a-fA-F]/),
+              seq('\\u{', /[0-9a-fA-F]+/, '}'),
+              /[^"\\\n]/,
+            ),
+          ),
+          '"',
+        ),
+      ),
+
+    // A multiline string starts with `\\`, and each continued line starts with
+    // `\\`. The markers and the final newline are not part of the value.
+    multiline_string: (_) =>
+      token(
+        seq(
+          '\\\\',
+          /[^\n]*/,
+          repeat(seq('\n', '\\\\', /[^\n]*/)),
+          optional('\n'),
+        ),
+      ),
 
     comment: (_) => token(seq('//', /[^\n]*/)),
   },
