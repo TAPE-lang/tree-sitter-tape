@@ -903,21 +903,33 @@ module.exports = grammar({
     binary_integer: (_) => token(/0b[01]+/),
     hex_integer: (_) => token(/0x[0-9a-fA-F]+/),
 
-    // Escape sequences are decoded by the compiler. Single-line strings must
+    // Escape sequences are decoded by the compiler. Strings are split into
+    // fragments and escape sequences so editors can highlight escapes
+    // separately. `token.immediate` prevents `extras` (whitespace and
+    // comments) from being skipped inside a string. Single-line strings must
     // close on the same line; multiline strings are handled separately below.
-    string: (_) =>
-      token(
+    string: ($) =>
+      seq(
+        '"',
+        repeat(choice($.string_fragment, $.escape_sequence)),
+        '"',
+      ),
+
+    string_fragment: (_) => token.immediate(/[^"\\\n]+/),
+
+    escape_sequence: (_) =>
+      token.immediate(
         seq(
-          '"',
-          repeat(
-            choice(
-              seq('\\', choice('n', 'r', 't', '\\', '"')),
-              seq('\\x', /[0-9a-fA-F]/, /[0-9a-fA-F]/),
-              seq('\\u{', /[0-9a-fA-F]+/, '}'),
-              /[^"\\\n]/,
-            ),
+          '\\',
+          choice(
+            'n',
+            'r',
+            't',
+            '\\',
+            '"',
+            seq('x', /[0-9a-fA-F]/, /[0-9a-fA-F]/),
+            seq('u{', /[0-9a-fA-F]+/, '}'),
           ),
-          '"',
         ),
       ),
 
