@@ -899,7 +899,9 @@ module.exports = grammar({
       ),
 
     integer: (_) => token(/[0-9]+/),
-    float: (_) => token(/[0-9]+\.[0-9]+([eE][0-9]+)?/),
+    // Matches decimals with an optional exponent as well as integer-mantissa
+    // exponents such as `1e-12`; the exponent sign is optional.
+    float: (_) => token(/[0-9]+(\.[0-9]+([eE][+-]?[0-9]+)?|[eE][+-]?[0-9]+)/),
     binary_integer: (_) => token(/0b[01]+/),
     hex_integer: (_) => token(/0x[0-9a-fA-F]+/),
 
