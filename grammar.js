@@ -48,6 +48,7 @@ module.exports = grammar({
     [$._statement, $._primary],
     [$.defer_statement, $._primary],
     [$.errdefer_statement, $._primary],
+    [$._if_branch, $._expression],
   ],
 
   rules: {
@@ -352,7 +353,7 @@ module.exports = grammar({
     // ---------------------------------------------------------------
     // Parameters
     // ---------------------------------------------------------------
-    parameters: ($) => seq('(', optional(commaSep1($.parameter)), ')'),
+    parameters: ($) => seq('(', optional(commaSep1T($.parameter)), ')'),
 
     // `self` may only appear as the first parameter of a struct method.
     method_parameters: ($) =>
@@ -362,9 +363,9 @@ module.exports = grammar({
           choice(
             seq(
               $.self_parameter,
-              optional(seq(',', commaSep1($.parameter))),
+              optional(seq(',', optional(commaSep1T($.parameter)))),
             ),
-            commaSep1($.parameter),
+            commaSep1T($.parameter),
           ),
         ),
         ')',
@@ -414,7 +415,6 @@ module.exports = grammar({
         $.builtin_type,
         $.generic_type,
         alias($.identifier, $.type_identifier),
-        $.range_type,
         $.anonymous_struct_type,
         $.tuple_type,
         $.function_type,
@@ -429,6 +429,7 @@ module.exports = grammar({
         'Float',
         'String',
         'Never',
+        'Range',
       ),
 
     // Higher precedence than a bare type identifier so `Foo[Bar]` is always a
@@ -444,17 +445,6 @@ module.exports = grammar({
 
     type_arguments: ($) => seq('[', commaSep1($._type), ']'),
 
-    range_type: ($) =>
-      seq(
-        'Range',
-        '[',
-        field('start', $._type),
-        ',',
-        field('end', $._type),
-        optional(seq(',', field('step', $.integer))),
-        ']',
-      ),
-
     // struct { f1: Int, f2: String }  (used for enum payloads)
     anonymous_struct_type: ($) =>
       seq('struct', '{', optional(commaSep1T($.struct_type_field)), '}'),
@@ -466,7 +456,12 @@ module.exports = grammar({
         field('type', $._type),
       ),
 
-    tuple_type: ($) => seq('(', optional($._type_list), ')'),
+    tuple_type: ($) =>
+      seq(
+        '(',
+        optional(commaSep1T($._type)),
+        ')',
+      ),
 
     function_type: ($) =>
       seq(
@@ -516,11 +511,6 @@ module.exports = grammar({
     _statement: ($) =>
       choice(
         $.block,
-        $.return_statement,
-        $.give_statement,
-        $.panic_statement,
-        $.break_statement,
-        $.continue_statement,
         $.while_statement,
         $.for_statement,
         $.if_statement,
@@ -534,11 +524,26 @@ module.exports = grammar({
 
     expression_statement: ($) => seq($._expression, ';'),
 
-    return_statement: ($) => seq('return', optional($._expression), ';'),
+    // Control-flow expressions that produce `Never`. `give` is also accepted
+    // in expression-like branch positions (if/match/catch bind).
+    _control_expression: ($) =>
+      choice(
+        $.return_expression,
+        $.give_expression,
+        $.panic_expression,
+        $.break_expression,
+        $.continue_expression,
+      ),
 
-    give_statement: ($) => seq('give', $._expression, ';'),
+    return_expression: ($) => prec.right(seq('return', optional($._expression))),
 
-    panic_statement: ($) => seq('panic', $._expression, ';'),
+    give_expression: ($) => seq('give', $._expression),
+
+    panic_expression: ($) => seq('panic', $._expression),
+
+    break_expression: (_) => 'break',
+
+    continue_expression: (_) => 'continue',
 
     // A deferred body is either a block or one expression statement.
     defer_statement: ($) =>
@@ -546,10 +551,6 @@ module.exports = grammar({
 
     errdefer_statement: ($) =>
       seq('errdefer', field('body', choice($.block, $.expression_statement))),
-
-    break_statement: (_) => seq('break', ';'),
-
-    continue_statement: (_) => seq('continue', ';'),
 
     // Optional-unwrapping capture: `if (maybe) bind(x) { ... }`
     capture: ($) => seq('bind', '(', field('name', $.identifier), ')'),
@@ -589,6 +590,12 @@ module.exports = grammar({
         ),
       ),
 
+    _if_branch: ($) =>
+      choice(
+        $._statement,
+        $._control_expression,
+      ),
+
     if_statement: ($) =>
       prec.right(
         seq(
@@ -597,19 +604,20 @@ module.exports = grammar({
           field('condition', $._expression),
           ')',
           optional($.capture),
-          field('consequence', $._statement),
+          field('consequence', $._if_branch),
           optional($.else_clause),
         ),
       ),
 
     else_clause: ($) =>
-      seq('else', field('alternative', $._statement)),
+      seq('else', field('alternative', $._if_branch)),
 
     // ---------------------------------------------------------------
     // Expressions
     // ---------------------------------------------------------------
     _expression: ($) =>
       choice(
+        $._control_expression,
         $.assignment_expression,
         $.range_expression,
         $.catch_expression,
@@ -658,7 +666,7 @@ module.exports = grammar({
           choice(
             seq(
               field('capture', $.capture),
-              field('handler', $.block),
+              field('handler', choice($.block, $._control_expression)),
             ),
             field('fallback', $._expression),
           ),
@@ -725,7 +733,8 @@ module.exports = grammar({
         ),
       ),
 
-    arguments: ($) => seq('(', optional(commaSep1($._expression)), ')'),
+    arguments: ($) =>
+      seq('(', optional(commaSep1T($._expression)), ')'),
 
     index_expression: ($) =>
       prec.left(
@@ -825,7 +834,7 @@ module.exports = grammar({
           ),
         ),
         '{',
-        optional(commaSep1($.struct_init)),
+        optional(commaSep1T($.struct_init)),
         '}',
       ),
 
@@ -898,12 +907,15 @@ module.exports = grammar({
         $.hex_integer,
       ),
 
-    integer: (_) => token(/[0-9]+/),
+    integer: (_) => token(/[0-9](_?[0-9])*/),
     // Matches decimals with an optional exponent as well as integer-mantissa
     // exponents such as `1e-12`; the exponent sign is optional.
-    float: (_) => token(/[0-9]+(\.[0-9]+([eE][+-]?[0-9]+)?|[eE][+-]?[0-9]+)/),
-    binary_integer: (_) => token(/0b[01]+/),
-    hex_integer: (_) => token(/0x[0-9a-fA-F]+/),
+    float: (_) =>
+      token(
+        /[0-9](_?[0-9])*(\.[0-9](_?[0-9])*([eE][+-]?[0-9](_?[0-9])*)?|[eE][+-]?[0-9](_?[0-9])*)/,
+      ),
+    binary_integer: (_) => token(/0b[01](_?[01])*/),
+    hex_integer: (_) => token(/0x[0-9a-fA-F](_?[0-9a-fA-F])*/),
 
     // Escape sequences are decoded by the compiler. Strings are split into
     // fragments and escape sequences so editors can highlight escapes
